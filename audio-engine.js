@@ -4,7 +4,7 @@ import {
   computeRmsDb,
   downsampleTo16k,
   encodeWav16kMono
-} from './dsp-core.js';
+} from './dsp-core.js?v=4';
 
 const TARGET_RATE = 16000;
 const PREROLL_SEC = 2.5;
@@ -115,26 +115,37 @@ export class SleepAudioEngine {
       this.analyser.getFloatFrequencyData(freqBuf);
 
       const rmsDb = computeRmsDb(timeBuf);
-      const { snoreRatio } = computeBandEnergies(freqBuf, this.audioCtx.sampleRate, this.analyser.fftSize);
+      const { lowRatio, midRatio, lowShare, snoreRatio } = computeBandEnergies(
+        freqBuf,
+        this.audioCtx.sampleRate,
+        this.analyser.fftSize
+      );
 
       const inDelay = this.delayUntilMs > 0 && nowMs < this.delayUntilMs;
       if (inDelay) {
         this.onTick?.({
           rmsDb,
           snoreRatio,
+          lowRatio,
+          midRatio,
+          lowShare,
           calibrated: false,
           noiseFloorDb: this.detector.noiseFloorDb,
           snr: 0,
           snoreLike: false,
+          activeBand: null,
           delayRemainingSec: Math.ceil((this.delayUntilMs - nowMs) / 1000)
         });
         return;
       }
 
-      const result = this.detector.processFrame({ rmsDb, snoreRatio, nowMs });
+      const result = this.detector.processFrame({ rmsDb, snoreRatio, lowRatio, midRatio, lowShare, nowMs });
       this.onTick?.({
         rmsDb,
         snoreRatio,
+        lowRatio,
+        midRatio,
+        lowShare,
         delayRemainingSec: 0,
         ...result
       });
@@ -192,6 +203,7 @@ export class SleepAudioEngine {
       peakSnr: event.peakSnr,
       peakDb: event.peakDb,
       tier: event.tier,
+      band: event.band || 'low',
       preRoll: this._snapshotPreRoll(),
       postChunks: [],
       postCollected: 0
@@ -216,6 +228,7 @@ export class SleepAudioEngine {
       peakSnr: clip.peakSnr,
       peakDb: clip.peakDb,
       tier: clip.tier,
+      band: clip.band || 'low',
       blob
     });
   }

@@ -1,14 +1,14 @@
 // Pure DSP snore detection engine & 16kHz mono WAV encoder (zero DOM dependencies)
 
 export const SENSITIVITY_PRESETS = {
-  low: { snrThreshold: 13.0, minSnoreRatio: 0.52, minAbsDb: -46 },
-  medium: { snrThreshold: 9.5, minSnoreRatio: 0.45, minAbsDb: -52 },
-  high: { snrThreshold: 7.0, minSnoreRatio: 0.38, minAbsDb: -56 }
+  low: { snrThreshold: 13.0, minSnoreRatio: 0.52, minMidRatio: 0.6, minAbsDb: -46 },
+  medium: { snrThreshold: 9.5, minSnoreRatio: 0.45, minMidRatio: 0.53, minAbsDb: -52 },
+  high: { snrThreshold: 7.0, minSnoreRatio: 0.38, minMidRatio: 0.46, minAbsDb: -56 }
 };
 
 export function computeBandEnergies(freqDbArray, sampleRate, fftSize) {
   const binHz = sampleRate / fftSize;
-  let snoreSum = 0, snoreCount = 0;
+  let lowSum = 0, lowCount = 0;
   let midSum = 0, midCount = 0;
   let highSum = 0, highCount = 0;
 
@@ -18,10 +18,10 @@ export function computeBandEnergies(freqDbArray, sampleRate, fftSize) {
     // Convert dB (-120..0) to linear power
     const db = Math.max(-120, Number.isFinite(freqDbArray[i]) ? freqDbArray[i] : -120);
     const power = Math.pow(10, db / 10);
-    if (hz >= 80 && hz <= 550) {
-      snoreSum += power;
-      snoreCount++;
-    } else if (hz > 550 && hz <= 1500) {
+    if (hz >= 80 && hz <= 500) {
+      lowSum += power;
+      lowCount++;
+    } else if (hz > 500 && hz <= 1500) {
       midSum += power;
       midCount++;
     } else if (hz > 1500 && hz <= 6000) {
@@ -30,11 +30,22 @@ export function computeBandEnergies(freqDbArray, sampleRate, fftSize) {
     }
   }
 
-  const snoreBand = snoreCount ? snoreSum / snoreCount : 0;
+  const lowBand = lowCount ? lowSum / lowCount : 0;
   const midBand = midCount ? midSum / midCount : 0;
   const highBand = highCount ? highSum / highCount : 0;
-  const snoreRatio = snoreBand / (snoreBand + highBand + 1e-12);
-  return { snoreBand, midBand, highBand, snoreRatio };
+  const lowRatio = lowBand / (lowBand + highBand + 1e-12);
+  const midRatio = midBand / (midBand + highBand + 1e-12);
+  const lowShare = lowBand / (lowBand + midBand + 1e-12);
+  return {
+    lowBand,
+    snoreBand: lowBand,
+    midBand,
+    highBand,
+    lowRatio,
+    snoreRatio: lowRatio,
+    midRatio,
+    lowShare
+  };
 }
 
 export function computeRmsDb(timeDomainFloat32) {
@@ -71,7 +82,11 @@ export class SnoreDetector {
     this.burstLastActiveMs = 0;
     this.burstPeakSnr = 0;
     this.burstPeakDb = -90;
-    this.burstRatioSum = 0;
+    this.burstLowRatioSum = 0;
+    this.burstMidRatioSum = 0;
+    this.burstLowShareSum = 0;
+    this.burstLowFrames = 0;
+    this.burstMidFrames = 0;
     this.burstFrameCount = 0;
     this.burstDbSamples = [];
 
@@ -83,7 +98,7 @@ export class SnoreDetector {
     this.recentCandidates = [];
   }
 
-  processFrame({ rmsDb, snoreRatio, nowMs }) {
+  processFrame({ rmsDb, snoreRatio, lowRatio, midRatio = 0, lowShare, nowMs }) {
     // 1) Initial 3-second room noise calibration
     if (this.calibrationStartMs === null) {
       this.calibrationStartMs = nowMs;
@@ -101,12 +116,25 @@ export class SnoreDetector {
         noiseFloorDb: this.noiseFloorDb,
         snr: 0,
         snoreLike: false,
+        activeBand: null,
         event: null
       };
     }
 
+    const effLowRatio = Number.isFinite(lowRatio)
+      ? lowRatio
+      : Number.isFinite(snoreRatio)
+        ? snoreRatio
+        : 0;
+    const effMidRatio = Number.isFinite(midRatio) ? midRatio : 0;
+    const effLowShare = Number.isFinite(lowShare)
+      ? lowShare
+      : effMidRatio > 0
+        ? effLowRatio / (effLowRatio + effMidRatio + 1e-12)
+        : 1;
+
     const snr = rmsDb - this.noiseFloorDb;
-    const { snrThreshold, minSnoreRatio, minAbsDb } = this.preset;
+    const { snrThreshold, minSnoreRatio, minMidRatio, minAbsDb } = this.preset;
 
     // 2) Steady ambient noise adaptation & AC drone rejection
     if (snr < snrThreshold * 0.6) {
@@ -138,6 +166,7 @@ export class SnoreDetector {
               noiseFloorDb: this.noiseFloorDb,
               snr: 0,
               snoreLike: false,
+              activeBand: null,
               event: null,
               droneAbsorbed: true
             };
@@ -146,8 +175,19 @@ export class SnoreDetector {
       }
     }
 
-    // 3) Frame-level snore-like detection
-    const snoreLike = snr >= snrThreshold && rmsDb >= minAbsDb && snoreRatio >= minSnoreRatio;
+    // 3) Frame-level dual-band snore-like detection (low 80-500 Hz, mid 500-1500 Hz)
+    const aboveLevel = snr >= snrThreshold && rmsDb >= minAbsDb;
+    const lowLike = aboveLevel && effLowRatio >= minSnoreRatio;
+    const midLike = aboveLevel && effMidRatio >= minMidRatio;
+    const snoreLike = lowLike || midLike;
+    let activeBand = null;
+    if (lowLike && midLike) {
+      activeBand = effLowShare >= 0.5 ? 'low' : 'mid';
+    } else if (lowLike) {
+      activeBand = 'low';
+    } else if (midLike) {
+      activeBand = 'mid';
+    }
     let event = null;
 
     if (snoreLike) {
@@ -156,13 +196,21 @@ export class SnoreDetector {
         this.burstStartMs = nowMs;
         this.burstPeakSnr = snr;
         this.burstPeakDb = rmsDb;
-        this.burstRatioSum = snoreRatio;
+        this.burstLowRatioSum = effLowRatio;
+        this.burstMidRatioSum = effMidRatio;
+        this.burstLowShareSum = effLowShare;
+        this.burstLowFrames = activeBand === 'low' ? 1 : 0;
+        this.burstMidFrames = activeBand === 'mid' ? 1 : 0;
         this.burstFrameCount = 1;
         this.burstDbSamples = [rmsDb];
       } else {
         this.burstPeakSnr = Math.max(this.burstPeakSnr, snr);
         this.burstPeakDb = Math.max(this.burstPeakDb, rmsDb);
-        this.burstRatioSum += snoreRatio;
+        this.burstLowRatioSum += effLowRatio;
+        this.burstMidRatioSum += effMidRatio;
+        this.burstLowShareSum += effLowShare;
+        if (activeBand === 'low') this.burstLowFrames++;
+        else if (activeBand === 'mid') this.burstMidFrames++;
         this.burstFrameCount++;
         this.burstDbSamples.push(rmsDb);
       }
@@ -175,14 +223,37 @@ export class SnoreDetector {
     } else if (this.inBurst && nowMs - this.burstLastActiveMs > 280) {
       // Finalize burst
       const durationMs = this.burstLastActiveMs - this.burstStartMs + 100;
-      const avgRatio = this.burstRatioSum / Math.max(1, this.burstFrameCount);
+      const frames = Math.max(1, this.burstFrameCount);
+      const avgLowRatio = this.burstLowRatioSum / frames;
+      const avgMidRatio = this.burstMidRatioSum / frames;
+      const avgLowShare = this.burstLowShareSum / frames;
+      const band =
+        this.burstMidFrames > this.burstLowFrames
+          ? 'mid'
+          : this.burstLowFrames > this.burstMidFrames
+            ? 'low'
+            : avgLowShare < 0.5
+              ? 'mid'
+              : 'low';
+      const avgRatio = band === 'mid' ? avgMidRatio : avgLowRatio;
       const peakSnr = this.burstPeakSnr;
       const peakDb = this.burstPeakDb;
       const startMs = this.burstStartMs;
       this.inBurst = false;
 
       if (durationMs >= 350 && durationMs <= 4200) {
-        event = this._evaluateCandidate({ startMs, endMs: nowMs, durationMs, peakSnr, peakDb, avgRatio });
+        event = this._evaluateCandidate({
+          startMs,
+          endMs: nowMs,
+          durationMs,
+          peakSnr,
+          peakDb,
+          avgRatio,
+          avgLowRatio,
+          avgMidRatio,
+          avgLowShare,
+          band
+        });
       }
     }
 
@@ -191,6 +262,7 @@ export class SnoreDetector {
       noiseFloorDb: this.noiseFloorDb,
       snr,
       snoreLike,
+      activeBand,
       event
     };
   }
@@ -207,29 +279,41 @@ export class SnoreDetector {
         return gap >= 1800 && gap <= 9500;
       });
 
+    // Only low-band palatal snores can confirm solo; mid-band requires breathing rhythm
     const isStrongSolo =
+      cand.band === 'low' &&
       cand.peakSnr >= this.preset.snrThreshold + 8 &&
       cand.avgRatio >= 0.6 &&
       cand.durationMs >= 500 &&
       cand.durationMs <= 3500;
 
     const tier = cand.peakSnr >= 22 ? 3 : cand.peakSnr >= 15 ? 2 : 1;
+    cand.tier = tier;
 
     if (rhythmicPrev || isStrongSolo) {
-      let extraDurationSec = 0;
+      const currSec = cand.durationMs / 1000;
+      let prevSec = 0;
+      let prevBand = null;
       if (rhythmicPrev && !rhythmicPrev.credited) {
         rhythmicPrev.credited = true;
-        extraDurationSec = rhythmicPrev.durationMs / 1000;
+        prevSec = rhythmicPrev.durationMs / 1000;
+        prevBand = rhythmicPrev.band || 'low';
       }
       cand.credited = true;
       this.recentCandidates.push(cand);
+      const lowSec = (cand.band === 'low' ? currSec : 0) + (prevBand === 'low' ? prevSec : 0);
+      const midSec = (cand.band === 'mid' ? currSec : 0) + (prevBand === 'mid' ? prevSec : 0);
       return {
         type: 'snore',
+        band: cand.band,
         startMs: cand.startMs,
-        durationSec: cand.durationMs / 1000 + extraDurationSec,
+        durationSec: currSec + prevSec,
+        lowSec,
+        midSec,
         peakSnr: Math.round(cand.peakSnr * 10) / 10,
         peakDb: Math.round(cand.peakDb * 10) / 10,
         avgRatio: Math.round(cand.avgRatio * 100) / 100,
+        avgLowShare: Math.round(cand.avgLowShare * 100) / 100,
         tier,
         rhythmic: Boolean(rhythmicPrev)
       };

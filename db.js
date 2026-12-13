@@ -1,4 +1,4 @@
-import { calculateSnoreScore, encodeWav16kMono } from './dsp-core.js';
+import { calculateSnoreScore, encodeWav16kMono } from './dsp-core.js?v=4';
 
 const DB_NAME = 'sidesleep-db';
 const DB_VERSION = 1;
@@ -162,20 +162,22 @@ export async function clearDemoSessions() {
   }
 }
 
-function makeSyntheticSnoreClipBlob() {
-  // 4-second gentle synthetic low-frequency snore sound (16kHz) so demo audio player works offline
+function makeSyntheticSnoreClipBlob(band = 'low') {
+  // 4-second gentle synthetic snore sound (16kHz) so demo audio player works offline
   const sr = 16000;
   const len = sr * 4;
   const samples = new Float32Array(len);
+  const f1 = band === 'mid' ? 820 : 155;
+  const f2 = band === 'mid' ? 1180 : 310;
   for (let i = 0; i < len; i++) {
     const t = i / sr;
     const burst =
       (t > 0.4 && t < 1.5 ? Math.sin(Math.PI * ((t - 0.4) / 1.1)) : 0) +
       (t > 2.3 && t < 3.4 ? Math.sin(Math.PI * ((t - 2.3) / 1.1)) : 0);
-    const fundamental = Math.sin(2 * Math.PI * 155 * t) * 0.55 + Math.sin(2 * Math.PI * 310 * t) * 0.25;
+    const fundamental = Math.sin(2 * Math.PI * f1 * t) * 0.55 + Math.sin(2 * Math.PI * f2 * t) * 0.25;
     const flutter = 0.7 + 0.3 * Math.sin(2 * Math.PI * 24 * t);
     const noise = (Math.random() * 2 - 1) * 0.08;
-    samples[i] = burst * flutter * (fundamental + noise) * 0.38;
+    samples[i] = burst * flutter * (fundamental + noise) * (band === 'mid' ? 0.22 : 0.38);
   }
   return new Blob([encodeWav16kMono(samples)], { type: 'audio/wav' });
 }
@@ -203,16 +205,17 @@ export async function seedDemoSessions() {
   const dayMs = 86_400_000;
 
   const blueprints = [
-    { daysAgo: 7, setups: ['no_aid'], factors: ['late_sleep'], wakePos: 'back', wakeFeel: 'tired', snoreRate: 0.26, maxTier: 3 },
-    { daysAgo: 6, setups: ['no_aid'], factors: ['alcohol'], wakePos: 'back', wakeFeel: 'tired', snoreRate: 0.31, maxTier: 3 },
-    { daysAgo: 5, setups: ['side_left'], factors: [], wakePos: 'back', wakeFeel: 'okay', snoreRate: 0.16, maxTier: 2 },
-    { daysAgo: 4, setups: ['side_left', 'body_pillow'], factors: [], wakePos: 'side', wakeFeel: 'fresh', snoreRate: 0.08, maxTier: 2 },
-    { daysAgo: 3, setups: ['side_right', 'body_pillow'], factors: ['congestion'], wakePos: 'side', wakeFeel: 'okay', snoreRate: 0.12, maxTier: 2 },
-    { daysAgo: 2, setups: ['side_left', 'body_pillow', 'back_bumper'], factors: [], wakePos: 'side', wakeFeel: 'fresh', snoreRate: 0.05, maxTier: 1 },
-    { daysAgo: 1, setups: ['side_left', 'body_pillow', 'back_bumper'], factors: [], wakePos: 'side', wakeFeel: 'fresh', snoreRate: 0.04, maxTier: 1 }
+    { daysAgo: 7, setups: ['no_aid'], factors: ['late_sleep'], wakePos: 'back', wakeFeel: 'tired', snoreRate: 0.26, maxTier: 3, lowRatio: 0.84 },
+    { daysAgo: 6, setups: ['no_aid'], factors: ['alcohol'], wakePos: 'back', wakeFeel: 'tired', snoreRate: 0.31, maxTier: 3, lowRatio: 0.82 },
+    { daysAgo: 5, setups: ['side_left'], factors: [], wakePos: 'back', wakeFeel: 'okay', snoreRate: 0.16, maxTier: 2, lowRatio: 0.68 },
+    { daysAgo: 4, setups: ['side_left', 'body_pillow'], factors: [], wakePos: 'side', wakeFeel: 'fresh', snoreRate: 0.08, maxTier: 2, lowRatio: 0.48 },
+    { daysAgo: 3, setups: ['side_right', 'body_pillow'], factors: ['congestion'], wakePos: 'side', wakeFeel: 'okay', snoreRate: 0.12, maxTier: 2, lowRatio: 0.42 },
+    { daysAgo: 2, setups: ['side_left', 'body_pillow', 'back_bumper'], factors: [], wakePos: 'side', wakeFeel: 'fresh', snoreRate: 0.05, maxTier: 1, lowRatio: 0.36 },
+    { daysAgo: 1, setups: ['side_left', 'body_pillow', 'back_bumper'], factors: [], wakePos: 'side', wakeFeel: 'fresh', snoreRate: 0.04, maxTier: 1, lowRatio: 0.32 }
   ];
 
-  const demoBlob = makeSyntheticSnoreClipBlob();
+  const demoLowBlob = makeSyntheticSnoreClipBlob('low');
+  const demoMidBlob = makeSyntheticSnoreClipBlob('mid');
 
   for (const bp of blueprints) {
     const startDate = new Date(now - bp.daysAgo * dayMs);
@@ -222,21 +225,36 @@ export async function seedDemoSessions() {
     const endedAt = startedAt + durationMin * 60_000;
     const timeline = [];
     let totalSnoreSec = 0;
+    let totalLowSec = 0;
+    let totalMidSec = 0;
 
     for (let m = 0; m < durationMin; m++) {
       // Simulate realistic sleep cycles (supine roll-over often happens mid-to-late night)
       const cycleWave = Math.sin((m / 90) * Math.PI * 2) * 0.5 + 0.5;
       const prob = bp.snoreRate * (0.45 + 1.1 * cycleWave);
       let snoreSec = 0;
+      let lowSec = 0;
+      let midSec = 0;
       let maxTier = 0;
       let maxSnr = 0;
       if (((m * 37 + bp.daysAgo * 13) % 100) / 100 < prob) {
         snoreSec = 10 + ((m * 19 + bp.daysAgo * 7) % 34);
         maxTier = Math.min(bp.maxTier, snoreSec > 32 ? 3 : snoreSec > 20 ? 2 : 1);
         maxSnr = maxTier === 3 ? 25 : maxTier === 2 ? 18 : 12;
+        const hash = ((m * 29 + bp.daysAgo * 11) % 100) / 100;
+        if (hash < bp.lowRatio - 0.12) {
+          lowSec = snoreSec;
+        } else if (hash > bp.lowRatio + 0.18) {
+          midSec = snoreSec;
+        } else {
+          lowSec = Math.round(snoreSec * bp.lowRatio * 10) / 10;
+          midSec = Math.round((snoreSec - lowSec) * 10) / 10;
+        }
         totalSnoreSec += snoreSec;
+        totalLowSec = Math.round((totalLowSec + lowSec) * 10) / 10;
+        totalMidSec = Math.round((totalMidSec + midSec) * 10) / 10;
       }
-      timeline.push({ minuteIndex: m, snoreSec, maxTier, maxSnr });
+      timeline.push({ minuteIndex: m, snoreSec, lowSec, midSec, maxTier, maxSnr });
     }
 
     const id = `demo_${bp.daysAgo}_${startedAt}`;
@@ -249,6 +267,8 @@ export async function seedDemoSessions() {
       durationMin,
       trackedMin: durationMin,
       snoreSec: totalSnoreSec,
+      lowSnoreSec: totalLowSec,
+      midSnoreSec: totalMidSec,
       snoreScore,
       maxTier: bp.maxTier,
       maxSnr: bp.maxTier === 3 ? 25.4 : bp.maxTier === 2 ? 18.2 : 12.6,
@@ -263,6 +283,7 @@ export async function seedDemoSessions() {
 
     // Add 2 demo clips for the most recent and worst demo nights
     if (bp.daysAgo === 1 || bp.daysAgo === 6) {
+      const clipBand = bp.daysAgo === 6 ? 'low' : 'mid';
       await putClip({
         id: `${id}_clip1`,
         sessionId: id,
@@ -271,8 +292,9 @@ export async function seedDemoSessions() {
         peakSnr: bp.maxTier === 3 ? 24.8 : 12.1,
         peakDb: bp.maxTier === 3 ? -26.5 : -39.2,
         tier: bp.maxTier,
+        band: clipBand,
         excluded: false,
-        blob: demoBlob
+        blob: clipBand === 'mid' ? demoMidBlob : demoLowBlob
       });
     }
   }
@@ -336,6 +358,34 @@ function isoTime(ts) {
   return `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+export function minuteBands(m) {
+  if (!m) return { lowSec: 0, midSec: 0 };
+  if (Number.isFinite(m.lowSec) || Number.isFinite(m.midSec)) {
+    return { lowSec: Math.max(0, m.lowSec || 0), midSec: Math.max(0, m.midSec || 0) };
+  }
+  // Legacy rows only tracked the low band (80-550 Hz)
+  return { lowSec: Math.max(0, m.snoreSec || 0), midSec: 0 };
+}
+
+export function sessionBands(s) {
+  if (!s) return { lowSec: 0, midSec: 0 };
+  if (Number.isFinite(s.lowSnoreSec) || Number.isFinite(s.midSnoreSec)) {
+    return { lowSec: Math.max(0, s.lowSnoreSec || 0), midSec: Math.max(0, s.midSnoreSec || 0) };
+  }
+  const tl = s.timeline || [];
+  if (tl.some((m) => Number.isFinite(m.lowSec) || Number.isFinite(m.midSec))) {
+    let lowSec = 0;
+    let midSec = 0;
+    for (const m of tl) {
+      const b = minuteBands(m);
+      lowSec += b.lowSec;
+      midSec += b.midSec;
+    }
+    return { lowSec: Math.round(lowSec * 10) / 10, midSec: Math.round(midSec * 10) / 10 };
+  }
+  return { lowSec: Math.max(0, s.snoreSec || 0), midSec: 0 };
+}
+
 export function buildCsvExport(sessions) {
   const headers = [
     'date',
@@ -343,6 +393,8 @@ export function buildCsvExport(sessions) {
     'end_time',
     'duration_min',
     'snore_min',
+    'low_snore_min',
+    'mid_snore_min',
     'snore_pct',
     'snore_score',
     'max_tier',
@@ -358,7 +410,10 @@ export function buildCsvExport(sessions) {
   for (const s of sessions) {
     const start = new Date(s.startedAt);
     const end = new Date(s.endedAt);
+    const bands = sessionBands(s);
     const snoreMin = hasTracking(s) ? (s.snoreSec / 60).toFixed(1) : '';
+    const lowMin = hasTracking(s) ? (bands.lowSec / 60).toFixed(1) : '';
+    const midMin = hasTracking(s) ? (bands.midSec / 60).toFixed(1) : '';
     const snorePct = hasTracking(s) ? ((s.snoreSec / 60 / s.trackedMin) * 100).toFixed(1) : '';
     lines.push(
       [
@@ -367,6 +422,8 @@ export function buildCsvExport(sessions) {
         isoTime(end),
         s.durationMin,
         snoreMin,
+        lowMin,
+        midMin,
         snorePct,
         hasTracking(s) ? s.snoreScore : '',
         hasTracking(s) ? s.maxTier : '',

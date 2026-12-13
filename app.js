@@ -6,6 +6,8 @@ import {
   gapMinutes,
   snorePerHour,
   minuteBarGeometry,
+  minuteBands,
+  sessionBands,
   MIN_TRACKED_MIN,
   loadSettings,
   saveSettings,
@@ -24,9 +26,9 @@ import {
   WAKE_POS_LABELS,
   WAKE_FEEL_LABELS,
   SIDE_AID_TAGS
-} from './db.js?v=3';
-import { SleepAudioEngine } from './audio-engine.js';
-import { calculateSnoreScore } from './dsp-core.js';
+} from './db.js?v=4';
+import { SleepAudioEngine } from './audio-engine.js?v=4';
+import { calculateSnoreScore } from './dsp-core.js?v=4';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -37,6 +39,7 @@ const state = {
   selectedFactors: new Set(),
   activeTab: 'tonight',
   detailSessionId: null,
+  timelineMode: 'band',
   micTestEngine: null,
   sleepEngine: null,
   activeSession: null,
@@ -92,6 +95,7 @@ function formatElapsed(ms) {
 
 const tierNames = ['Quiet', 'Light', 'Moderate', 'Loud'];
 const tierLabel = tier => tierNames[tier] || 'Unknown';
+const bandShort = band => (band === 'mid' ? 'Mid band' : 'Low band');
 
 function scoreLabel(score) {
   if (score <= 12) return 'Quiet';
@@ -203,14 +207,14 @@ async function toggleMicTest() {
         const markPct = Math.max(5, Math.min(95, ((threshDb + 75) / 65) * 100));
         $('#mic-threshold-mark').style.left = `${markPct}%`;
         $('#mic-db-readout').textContent = `${Math.round(t.rmsDb)} dB · Floor ${Math.round(t.noiseFloorDb)}`;
-        $('#mic-band-readout').textContent = `Snore band ${Math.round(t.snoreRatio * 100)}%`;
+        $('#mic-band-readout').textContent = `Low ${Math.round((t.lowRatio ?? t.snoreRatio) * 100)}% · Mid ${Math.round((t.midRatio ?? 0) * 100)}%`;
 
         const pill = $('#mic-detect-pill');
         if (!t.calibrated) {
           pill.textContent = 'Calibrating…';
           pill.classList.remove('snore');
         } else if (t.snoreLike) {
-          pill.textContent = 'Possible snore';
+          pill.textContent = t.activeBand === 'mid' ? 'Possible mid snore' : 'Possible low snore';
           pill.classList.add('snore');
         } else {
           pill.textContent = 'Listening';
@@ -218,7 +222,7 @@ async function toggleMicTest() {
         }
       },
       onSnore: (ev) => {
-        statusEl.textContent = `${tierLabel(ev.tier)} snore detected · +${ev.peakSnr} dB above background`;
+        statusEl.textContent = `${tierLabel(ev.tier)} ${ev.band === 'mid' ? 'mid-band' : 'low-band'} snore · +${ev.peakSnr} dB above background`;
       }
     });
 
@@ -231,7 +235,7 @@ async function toggleMicTest() {
     state.micTestEngine = engine;
     meterWrap.classList.remove('hidden');
     btn.textContent = 'Stop test';
-    statusEl.textContent = 'Try two snores 3 seconds apart. The marker shows the threshold. Snore band measures 80–550 Hz.';
+    statusEl.textContent = 'Try two snores 3 seconds apart. Tracks low (80–500 Hz) and mid (500–1,500 Hz) bands.';
     $('.mic').scrollIntoView({ block: 'nearest' });
   } catch (err) {
     await engine?.stop();
@@ -262,6 +266,8 @@ async function startSleepSession() {
     durationMin: 0,
     trackedMin: 0,
     snoreSec: 0,
+    lowSnoreSec: 0,
+    midSnoreSec: 0,
     snoreScore: 0,
     maxTier: 0,
     maxSnr: 0,
@@ -319,7 +325,7 @@ function ensureTimelineMinute(minuteIndex) {
     const existing = tl.find(m => m.minuteIndex === minuteIndex);
     if (existing) return existing;
   }
-  const row = { minuteIndex, snoreSec: 0, maxTier: 0, maxSnr: 0 };
+  const row = { minuteIndex, snoreSec: 0, lowSec: 0, midSec: 0, maxTier: 0, maxSnr: 0 };
   tl.push(row);
   if (last && last.minuteIndex > minuteIndex) tl.sort((a,b) => a.minuteIndex - b.minuteIndex);
   return row;
@@ -365,7 +371,7 @@ function handleSleepTick(t) {
       } else if (t.droneAbsorbed) {
         $('#live-event-text').textContent = 'Background level adjusted';
       } else if (t.snoreLike) {
-        $('#live-event-text').textContent = 'Possible snore…';
+        $('#live-event-text').textContent = t.activeBand === 'mid' ? 'Possible mid-band snore…' : 'Possible low-band snore…';
       } else {
         $('#live-event-text').textContent = `Listening · Background ${Math.round(t.noiseFloorDb)} dB`;
       }
@@ -381,7 +387,7 @@ function updateSessionTotals(s) {
   s.snoreScore = calculateSnoreScore(s.timeline, s.trackedMin);
 }
 
-function addBurst(startMs, durationMs, event) {
+function addBurst(startMs, durationMs, event, band = event.band || 'low') {
   // Split at minute boundaries using tenths so rounding cannot double-count a split.
   let start = Math.max(0, Math.round((startMs - state.activeSession.startedAt) / 100));
   const end = start + Math.round(durationMs / 100);
@@ -389,7 +395,16 @@ function addBurst(startMs, durationMs, event) {
     const index = Math.floor(start / 600);
     const next = Math.min(end, (index + 1) * 600);
     const bucket = ensureTimelineMinute(index);
-    bucket.snoreSec = Math.min(600, Math.round(bucket.snoreSec * 10) + next - start) / 10;
+    const currentTenths = Math.round(bucket.snoreSec * 10);
+    const allowedTenths = Math.max(0, Math.min(next - start, 600 - currentTenths));
+    if (allowedTenths > 0) {
+      bucket.snoreSec = (currentTenths + allowedTenths) / 10;
+      if (band === 'mid') {
+        bucket.midSec = (Math.round((bucket.midSec || 0) * 10) + allowedTenths) / 10;
+      } else {
+        bucket.lowSec = (Math.round((bucket.lowSec || 0) * 10) + allowedTenths) / 10;
+      }
+    }
     bucket.maxTier = Math.max(bucket.maxTier, event.tier);
     bucket.maxSnr = Math.max(bucket.maxSnr, event.peakSnr);
     start = next;
@@ -400,23 +415,32 @@ function handleSnoreEvent(ev) {
   const s = state.activeSession;
   if (!s || state.lastTick === null) return;
   // A rhythmic event can also credit an earlier burst. Read its original timestamp
-  // without changing the detector or allocating that time to the later burst.
+  // and band without allocating that time to the later burst.
   const bursts = state.sleepEngine.detector.recentCandidates.filter(c =>
     c.credited && !state.credited.has(c));
   const total = bursts.reduce((ms,c) => ms + c.durationMs, 0);
   bursts.forEach(c => state.credited.add(c));
   if (total && total === Math.round(ev.durationSec * 1000)) {
-    bursts.forEach(c => addBurst(c.startMs, c.durationMs, ev));
+    bursts.forEach(c => addBurst(
+      c.startMs,
+      c.durationMs,
+      { tier: c.tier || ev.tier, peakSnr: Math.round(c.peakSnr * 10) / 10 },
+      c.band || ev.band || 'low'
+    ));
   } else {
-    addBurst(ev.startMs, ev.durationSec * 1000, ev);
+    addBurst(ev.startMs, ev.durationSec * 1000, ev, ev.band || 'low');
   }
 
+  const lowAdd = Number.isFinite(ev.lowSec) ? ev.lowSec : (ev.band === 'mid' ? 0 : ev.durationSec);
+  const midAdd = Number.isFinite(ev.midSec) ? ev.midSec : (ev.band === 'mid' ? ev.durationSec : 0);
   s.snoreSec = Math.round((s.snoreSec + ev.durationSec) * 10) / 10;
+  s.lowSnoreSec = Math.round(((s.lowSnoreSec || 0) + lowAdd) * 10) / 10;
+  s.midSnoreSec = Math.round(((s.midSnoreSec || 0) + midAdd) * 10) / 10;
   s.maxTier = Math.max(s.maxTier, ev.tier);
   s.maxSnr = Math.max(s.maxSnr, ev.peakSnr);
 
   $('#live-snore-min').textContent = (s.snoreSec / 60).toFixed(1);
-  $('#live-event-text').textContent = `${tierLabel(ev.tier)} snore · ${(s.snoreSec / 60).toFixed(1)} min total`;
+  $('#live-event-text').textContent = `${tierLabel(ev.tier)} ${ev.band === 'mid' ? 'mid-band' : 'low-band'} snore · ${(s.snoreSec / 60).toFixed(1)} min total`;
 
   // Periodic background checkpoint save
   updateSessionTotals(s);
@@ -713,30 +737,61 @@ function grid(max, suffix = '') {
     <text x="26" y="${108-94*k}" text-anchor="end">${k*max}${k ? suffix : ''}</text>`).join('');
 }
 
-function renderOvernightTimelineSvg(s) {
+function renderOvernightTimelineSvg(s, mode = 'band') {
   const tl = s.timeline || [];
   if (!tl.length) return '<p>No minute data recorded.</p>';
-  const colors = ['#56627e', '#9baaff', '#6cdac9', '#ffaf91'];
+  const tierColors = ['#56627e', '#9baaff', '#6cdac9', '#ffaf91'];
+  const bandColors = { quiet: '#56627e', low: '#9baaff', mid: '#ffaf91' };
   const minutes = Math.max(s.durationMin, tl.at(-1).minuteIndex + 1, 1);
   const { step, width } = minuteBarGeometry(minutes);
   const minuteLabel = i => formatClock(s.startedAt + i * 60000);
   const bars = tl.map(m => {
     const i = m.minuteIndex;
-    const snore = Math.min(60, m.snoreSec);
-    const height = snore > 0 ? Math.max(1.5, snore * 94 / 60) : 2;
-    const y = snore > 0 ? 104 - height : 102;
     const x = 32 + step * i + (step - width) / 2;
-    return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${width.toFixed(2)}"
-      height="${height.toFixed(2)}" rx=".4" fill="${colors[m.maxTier]}"/>`;
+    const snore = Math.min(60, m.snoreSec);
+    if (snore <= 0) {
+      return `<rect x="${x.toFixed(2)}" y="102" width="${width.toFixed(2)}" height="2" rx=".4" fill="${bandColors.quiet}"/>`;
+    }
+    const height = Math.max(1.5, snore * 94 / 60);
+    if (mode === 'loudness') {
+      const y = 104 - height;
+      return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${width.toFixed(2)}"
+        height="${height.toFixed(2)}" rx=".4" fill="${tierColors[m.maxTier]}"/>`;
+    }
+    const { lowSec, midSec } = minuteBands(m);
+    const bandSum = lowSec + midSec;
+    if (bandSum <= 0) {
+      return `<rect x="${x.toFixed(2)}" y="${(104 - height).toFixed(2)}" width="${width.toFixed(2)}"
+        height="${height.toFixed(2)}" rx=".4" fill="${bandColors.low}"/>`;
+    }
+    const lowH = lowSec > 0 ? height * (lowSec / bandSum) : 0;
+    const midH = midSec > 0 ? height - lowH : 0;
+    let out = '';
+    if (lowH > 0) {
+      out += `<rect x="${x.toFixed(2)}" y="${(104 - lowH).toFixed(2)}" width="${width.toFixed(2)}"
+        height="${lowH.toFixed(2)}" rx=".3" fill="${bandColors.low}"/>`;
+    }
+    if (midH > 0) {
+      out += `<rect x="${x.toFixed(2)}" y="${(104 - height).toFixed(2)}" width="${width.toFixed(2)}"
+        height="${midH.toFixed(2)}" rx=".3" fill="${bandColors.mid}"/>`;
+    }
+    return out;
   }).join('');
   const ticks = minutes < 4 ? [0] : [0, .5, 1];
+  const legendEntries = mode === 'loudness'
+    ? tierNames.map((label, i) => [label, tierColors[i]])
+    : [
+        ['Quiet', bandColors.quiet],
+        ['Low 80–500 Hz', bandColors.low],
+        ['Mid 500–1.5k Hz', bandColors.mid]
+      ];
   return `<div class="plot">
-    <svg viewBox="0 0 320 134" role="img" aria-label="Seconds of snoring per minute">
+    <svg viewBox="0 0 320 134" role="img" aria-label="Seconds of snoring per minute by ${mode === 'loudness' ? 'loudness' : 'frequency band'}">
       ${grid(60,'s')}${bars}
       ${ticks.map(k => `<text x="${32+285*k}" y="127" text-anchor="${k===0?'start':k===1?'end':'middle'}">${k===1 ? formatClock(s.endedAt) : minuteLabel(Math.floor(k*minutes))}</text>`).join('')}
     </svg>
     <input id="minute" type="range" min="0" max="${minutes-1}" value="0" aria-label="Inspect a minute">
-    </div>${legend(tierNames.map((label,i)=>[label, colors[i]]))}`;
+    </div>${legend(legendEntries)}`;
 }
 
 // Read the actual PCM peaks from the local 16 kHz mono WAV.
@@ -764,7 +819,7 @@ function renderClips(clips) {
         <button class="play-btn" data-play="${i}" aria-label="Play clip at ${formatClock(c.timestampMs)}">${icon('play')}</button>
         <div class="clip-info">
           <strong>${formatClock(c.timestampMs)} · ${tierLabel(c.tier)}</strong>
-          <small>${c.durationSec}s · +${c.peakSnr} dB</small>
+          <small>${c.durationSec}s · +${c.peakSnr} dB${c.band ? ` · <span class="band-tag ${c.band}">${bandShort(c.band)}</span>` : ''}</small>
         </div>
         <button class="flag" data-toggle-exclude="${i}"></button>
       </div>
@@ -837,6 +892,11 @@ async function openSessionDetail(sessionId) {
   const heard = heardMin(s);
   const score = heard !== s.trackedMin ? calculateSnoreScore(s.timeline || [], heard) : s.snoreScore;
   const pct = hasTracking(s) && heard > 0 ? `${(s.snoreSec / 60 / heard * 100).toFixed(1)}%` : '—';
+  const bands = sessionBands(s);
+  const bandTotal = bands.lowSec + bands.midSec;
+  const lowPct = bandTotal > 0 ? Math.round((bands.lowSec / bandTotal) * 100) : 0;
+  const midPct = bandTotal > 0 ? 100 - lowPct : 0;
+  const mode = state.timelineMode === 'loudness' ? 'loudness' : 'band';
   const details = [setupText(s), ...(s.factors || []).map(k => FACTOR_LABELS[k])];
   const morning = [WAKE_POS_LABELS[s.wakePos], WAKE_FEEL_LABELS[s.wakeFeel]].filter(Boolean);
   $('#detail-content').innerHTML = `
@@ -855,11 +915,28 @@ async function openSessionDetail(sessionId) {
         <div><strong>${pct}</strong>Of tracked time</div>
         <div><strong>${tierLabel(s.maxTier)}</strong>Peak level</div>
       </div>
+      ${bandTotal > 0 ? `
+      <div class="band-split">
+        <div class="row">
+          <span><i class="dot low"></i>Low 80–500 Hz <b>${(bands.lowSec / 60).toFixed(1)}m</b> <small>${lowPct}%</small></span>
+          <span><i class="dot mid"></i>Mid 500–1.5k Hz <b>${(bands.midSec / 60).toFixed(1)}m</b> <small>${midPct}%</small></span>
+        </div>
+        <div class="split-track" role="img" aria-label="Low band ${lowPct} percent, mid band ${midPct} percent">
+          <div class="split-low" style="width:${lowPct}%"></div>
+          <div class="split-mid" style="width:${midPct}%"></div>
+        </div>
+      </div>` : ''}
     </section>
     <section class="card">
-      <div class="row"><h2>Snore timeline</h2><small>By minute</small></div>
+      <div class="row">
+        <h2>Snore timeline</h2>
+        <div class="mini-seg" role="group" aria-label="Timeline view">
+          <button class="mini-seg-btn ${mode === 'band' ? 'active' : ''}" data-tl-mode="band" aria-pressed="${mode === 'band'}">Band</button>
+          <button class="mini-seg-btn ${mode === 'loudness' ? 'active' : ''}" data-tl-mode="loudness" aria-pressed="${mode === 'loudness'}">Level</button>
+        </div>
+      </div>
       <p id="minute-readout">Slide across the chart to inspect a minute.</p>
-      ${renderOvernightTimelineSvg(s)}
+      <div id="timeline-chart-wrap">${renderOvernightTimelineSvg(s, mode)}</div>
     </section>`}
     <section class="card">
       <div class="row"><h2>Audio highlights</h2><small id="clip-count"></small></div>
@@ -877,18 +954,50 @@ async function openSessionDetail(sessionId) {
       <button id="btn-delete-one" class="secondary danger">Delete night</button>
     </div>`;
   $('#night-note').textContent = s.note || '';
-  const slider = $('#minute');
-  if (slider) {
+  const wireMinuteSlider = (initialVal) => {
+    const slider = $('#minute');
+    if (!slider) return;
+    if (Number.isFinite(initialVal)) slider.value = String(initialVal);
     const read = () => {
       const i = slider.valueAsNumber;
       const m = s.timeline.find(row => row.minuteIndex === i);
-      const value = m ? `${m.snoreSec}s · ${tierLabel(m.maxTier)}` : 'No data';
+      let value = 'No data';
+      if (m) {
+        if (m.snoreSec <= 0) {
+          value = 'Quiet';
+        } else {
+          const mb = minuteBands(m);
+          const parts = [];
+          if (mb.lowSec > 0) parts.push(`${mb.lowSec}s low`);
+          if (mb.midSec > 0) parts.push(`${mb.midSec}s mid`);
+          const split = parts.length ? ` (${parts.join(' · ')})` : '';
+          value = `${m.snoreSec}s${split} · ${tierLabel(m.maxTier)}`;
+        }
+      }
       const label = `${formatClock(s.startedAt + i*60000)} · ${value}`;
-      slider.setAttribute('aria-valuetext',label);
+      slider.setAttribute('aria-valuetext', label);
       $('#minute-readout').textContent = label;
     };
     slider.oninput = slider.onfocus = read;
-  }
+    if (Number.isFinite(initialVal)) read();
+  };
+  wireMinuteSlider();
+  $$('[data-tl-mode]').forEach(btn => {
+    btn.onclick = () => {
+      const next = btn.dataset.tlMode;
+      if (next === state.timelineMode) return;
+      const currentVal = $('#minute')?.valueAsNumber;
+      const wasInspected = $('#minute-readout').textContent !== 'Slide across the chart to inspect a minute.';
+      state.timelineMode = next;
+      $$('[data-tl-mode]').forEach(b => {
+        const active = b.dataset.tlMode === next;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active);
+      });
+      $('#timeline-chart-wrap').innerHTML = renderOvernightTimelineSvg(s, next);
+      wireMinuteSlider(wasInspected ? currentVal : undefined);
+    };
+  });
   renderClips(clips);
   $('#btn-export-one').onclick = () => {
     const blob = new Blob([JSON.stringify(s, null, 2)], { type: 'application/json' });

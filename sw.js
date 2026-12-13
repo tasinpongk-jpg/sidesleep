@@ -1,12 +1,12 @@
-const CACHE_NAME = 'sidesleep-v3';
+const CACHE_NAME = 'sidesleep-v4';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=3',
-  './db.js?v=3',
-  './dsp-core.js',
-  './audio-engine.js',
-  './app.js?v=3',
+  './styles.css?v=4',
+  './db.js?v=4',
+  './dsp-core.js?v=4',
+  './audio-engine.js?v=4',
+  './app.js?v=4',
   './manifest.json?v=2',
   './night.svg',
   './icon.svg'

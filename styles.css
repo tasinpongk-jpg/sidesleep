@@ -237,3 +237,19 @@ dialog #toast {bottom:calc(18px + var(--bottom));z-index:10}
 #sleep-overlay[open] {position:fixed;inset:0;height:100dvh;max-width:none}
 .mic {scroll-margin-bottom:calc(84px + var(--bottom))}
 .summary .gap {margin:0 0 12px;color:var(--warm)}
+.band-split {border-top:1px solid var(--line);margin-top:13px;padding-top:12px;font-size:12px;color:#c9d0e6}
+.band-split .row {flex-wrap:wrap;gap:6px 10px}
+.band-split b {color:var(--text);font-weight:600;margin-left:2px}
+.band-split small {margin-left:2px;font-size:12px}
+.band-split .dot {display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:0}
+.band-split .dot.low {background:#9baaff}
+.band-split .dot.mid {background:#ffaf91}
+.split-track {display:flex;height:7px;border-radius:5px;overflow:hidden;background:#2d3551;margin-top:8px;gap:2px}
+.split-low {background:#9baaff;height:100%}
+.split-mid {background:#ffaf91;height:100%}
+.mini-seg {display:flex;background:#151b30;border:1px solid #ffffff12;border-radius:11px;padding:2px;gap:2px}
+.mini-seg-btn {min-height:30px;padding:0 10px;border-radius:8px;font-size:12px;color:var(--muted);font-weight:500}
+.mini-seg-btn.active {background:#343e61;color:#f7f7ff}
+.band-tag {font-weight:600;white-space:nowrap}
+.band-tag.low {color:#9baaff}
+.band-tag.mid {color:#ffaf91}
