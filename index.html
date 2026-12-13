@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SideSleep">
+  <meta name="theme-color" content="#0c1020">
+  <link rel="manifest" href="./manifest.json?v=2">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <title>SideSleep — Snore tracker</title>
+  <link rel="stylesheet" href="./styles.css?v=3">
+  <script type="module" src="./app.js?v=3"></script>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand"><i data-icon="moon"></i>SideSleep</div>
+      <button id="btn-back-history" class="hidden"><i data-icon="back"></i>History</button>
+      <button id="btn-open-settings" class="round" aria-label="Settings" title="Settings"><i data-icon="settings"></i></button>
+    </header>
+    <main>
+      <section id="tab-tonight" class="tab-panel active">
+        <div class="intro"><h1>Tonight</h1><p id="today"></p></div>
+        <button id="btn-start-sleep" class="primary"><i data-icon="moon"></i>Start tracking</button>
+        <div id="delay-selector" class="row">
+          <span><i data-icon="timer"></i>Start delay</span>
+          <div class="segmented" aria-label="Start delay" role="group">
+            <button class="seg-btn" data-delay="0">Now</button>
+            <button class="seg-btn" data-delay="10">10 min</button>
+            <button class="seg-btn" data-delay="20">20 min</button>
+          </div>
+        </div>
+        <section class="options">
+          <h2>Sleep setup</h2>
+          <div id="setup-chips" class="chips"></div>
+        </section>
+        <section class="options">
+          <div class="row"><h2>Sleep factors</h2><small>Optional</small></div>
+          <div id="factor-chips" class="chips"></div>
+        </section>
+        <section class="card mic">
+          <div class="row">
+            <span class="mic-icon"><i data-icon="mic"></i></span>
+            <div class="mic-info"><h2>Microphone</h2>
+              <div id="mic-detect-pill">Test before bed</div>
+            </div>
+            <button class="secondary" id="btn-mic-test">Test mic</button>
+          </div>
+          <div id="mic-meter-wrap" class="hidden">
+            <div class="meter"><div id="mic-meter-fill"></div><span id="mic-threshold-mark"></span></div>
+            <div class="row"><span id="mic-db-readout"></span><span id="mic-band-readout"></span></div>
+            <p id="mic-test-status" role="status"></p>
+          </div>
+        </section>
+        <aside><i data-icon="phone"></i><p>Plug in and keep SideSleep open. Leave your phone unlocked. The screen dims in 10 seconds.</p></aside>
+        <button id="last-night-banner" class="card row hidden"></button>
+        <p class="footnote">Silent tracking · Audio stays on this device</p>
+      </section>
+
+      <section id="tab-history" class="tab-panel">
+        <div id="history-list-view">
+          <div class="intro"><h1>History</h1><p id="history-count"></p></div>
+          <div id="session-list"></div>
+          <div id="history-empty" class="card empty">
+            <i data-icon="history"></i><h2>No nights yet</h2>
+            <p>Track your first night to see your Snore Score, timeline and audio highlights.</p>
+            <button id="btn-load-demo-inline" class="secondary">Explore 7 sample nights</button>
+          </div>
+        </div>
+        <div id="history-detail-view" class="hidden"><div id="detail-content"></div></div>
+      </section>
+
+      <section id="tab-progress" class="tab-panel">
+        <div class="intro"><h1>Progress</h1><p id="progress-range"></p></div>
+        <div id="progress-empty" class="card empty hidden">
+          <i data-icon="progress"></i><h2>Compare your nights</h2>
+          <p>Track a night with a side-sleep setup and one without support to see the difference.</p>
+          <button id="btn-load-demo-progress" class="secondary">Explore 7 sample nights</button>
+        </div>
+        <div id="progress-content" class="hidden">
+          <section id="comparison-card" class="card"></section>
+          <section class="card">
+            <div class="row"><h2 id="trend-title"></h2><small id="trend-avg-badge"></small></div>
+            <div id="trend-chart"></div>
+          </section>
+          <section id="setup-breakdown-card" class="card"></section>
+        </div>
+        <section class="card guide">
+          <h2><i data-icon="moon"></i>Side-sleeping playbook</h2>
+          <ol>
+            <li>Try a pillow that keeps your neck level.</li>
+            <li>Hug a body pillow or tuck a cushion behind your back to help you stay on your side.</li>
+            <li>Change one thing at a time. Compare nights of similar length and check how you felt.</li>
+          </ol>
+        </section>
+      </section>
+    </main>
+    <nav aria-label="Main">
+      <button class="tab-btn active" data-tab="tonight" aria-current="page"><i data-icon="moon"></i>Tonight</button>
+      <button class="tab-btn" data-tab="history"><i data-icon="history"></i>History</button>
+      <button class="tab-btn" data-tab="progress"><i data-icon="progress"></i>Progress</button>
+    </nav>
+  </div>
+
+  <dialog id="sleep-overlay" aria-label="Nightstand mode">
+    <button id="oled-blackout" class="hidden" aria-label="Show tracking controls">
+      <span id="oled-clock-wrap">
+        <span id="oled-clock"></span>
+        <span id="oled-elapsed"></span>
+        <span>Tap to peek</span>
+      </span>
+    </button>
+    <div id="oled-peek">
+      <div>
+        <div class="row"><span id="rec-state-label">Tracking</span><span id="wakelock-badge"></span></div>
+        <p id="lock-tip" class="hidden">Keep your screen unlocked. Set Auto-Lock to Never if needed.</p>
+      </div>
+      <div class="bedtime">
+        <i data-icon="moon"></i>
+        <div id="peek-clock"></div>
+        <div id="peek-elapsed"></div>
+        <p id="peek-delay-note" class="hidden"></p>
+      </div>
+      <section class="live">
+        <div class="metrics">
+          <div><strong id="live-snore-min">0.0</strong>Snore min</div>
+          <div><strong id="live-clip-count">0</strong>Clips</div>
+          <div><strong id="live-db">—</strong>Mic dB</div>
+        </div>
+        <div class="meter"><div id="live-wave-fill"></div></div>
+        <p id="live-event-text"></p>
+      </section>
+      <div>
+        <p>Blackout after 10 seconds · Tap to peek</p>
+        <button class="secondary" id="btn-dim-now"><i data-icon="moon"></i>Blackout now</button>
+        <button id="btn-stop-sleep">
+          <span id="hold-progress"></span><i data-icon="stop"></i><span>Hold to stop</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="morning-modal" aria-labelledby="morning-title">
+    <h2 id="morning-title">Morning check-in</h2>
+    <p id="morning-summary-line"></p>
+    <h3>What position did you wake up in?</h3>
+    <div id="wake-pos-chips" class="chips"></div>
+    <h3>How do you feel?</h3>
+    <div id="wake-feel-chips" class="chips"></div>
+    <h3><label for="morning-note-input">Notes <small>Optional</small></label></h3>
+    <input id="morning-note-input" type="text" placeholder="Anything you noticed overnight?">
+    <div class="actions">
+      <button id="btn-skip-checkin" class="secondary">Skip</button>
+      <button id="btn-save-checkin" class="primary">Save &amp; review</button>
+    </div>
+  </dialog>
+
+  <dialog id="settings-modal" aria-labelledby="settings-title">
+    <div class="row"><h2 id="settings-title">Settings</h2>
+      <button id="btn-close-settings" class="round" aria-label="Close settings"><i data-icon="close"></i></button>
+    </div>
+    <h3>Mic sensitivity</h3>
+    <div class="segmented" id="sensitivity-selector">
+      <button class="seg-btn" data-sens="low">Low</button>
+      <button class="seg-btn" data-sens="medium">Medium</button>
+      <button class="seg-btn" data-sens="high">High</button>
+    </div>
+    <p>Try Low if a fan or air conditioner triggers clips.</p>
+    <h3>Highlights per night</h3>
+    <div class="segmented" id="maxclips-selector">
+      <button class="seg-btn" data-clips="8">8 clips</button>
+      <button class="seg-btn" data-clips="12">12 clips</button>
+      <button class="seg-btn" data-clips="20">20 clips</button>
+    </div>
+    <p>Only the loudest clips are kept on this device.</p>
+    <h3>Export history</h3>
+    <div class="actions">
+      <button id="btn-export-csv" class="secondary">CSV summary</button>
+      <button id="btn-export-json" class="secondary">JSON data</button>
+    </div>
+    <p>Exports include notes and sample nights, without audio.</p>
+    <h3>Sample data</h3>
+    <div class="actions">
+      <button id="btn-load-demo" class="secondary">Load 7 nights</button>
+      <button id="btn-clear-demo" class="secondary">Clear samples</button>
+    </div>
+    <p>Progress uses sample data only until you have a tracked night.</p>
+  </dialog>
+  <div id="toast" class="hidden" role="status"></div>
+</body>
+</html>
